@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -61,6 +62,8 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundNotification()
+
         val resultCode = intent?.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent?.getParcelableExtra("RESULT_DATA", Intent::class.java)
@@ -70,9 +73,22 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
         }
 
         if (resultCode == Activity.RESULT_OK && resultData != null) {
-            val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            mediaProjection = mpManager.getMediaProjection(resultCode, resultData)
-            setupVirtualDisplay()
+            try {
+                val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                mediaProjection = mpManager.getMediaProjection(resultCode, resultData)
+
+                mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        virtualDisplay?.release()
+                        imageReader?.close()
+                        stopSelf()
+                    }
+                }, mainHandler)
+
+                setupVirtualDisplay()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Screen Capture பிழை: ${e.message}", Toast.LENGTH_LONG).show()
+            }
         }
         return START_NOT_STICKY
     }
@@ -93,7 +109,12 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
             .setContentText("படிக்க மிதக்கும் பட்டனைத் தட்டவும்")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
-        startForeground(1, notification)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(1, notification)
+        }
     }
 
     private fun setupTranslator() {
