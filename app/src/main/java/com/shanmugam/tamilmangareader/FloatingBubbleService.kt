@@ -8,9 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
-import android.graphics.Color
-import android.graphics.PixelFormat
+import android.graphics.*
+import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -21,6 +20,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -36,34 +38,129 @@ import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+
+data class TranslatedBlock(val rect: Rect, val translatedText: String)
+
+class TranslationOverlayView(context: Context) : View(context) {
+    private var blocks: List<TranslatedBlock> = emptyList()
+    private val bgPaint = Paint().apply {
+        color = Color.argb(235, 255, 255, 255)
+        style = Paint.Style.FILL
+    }
+    private val borderPaint = Paint().apply {
+        color = Color.parseColor("#E91E63")
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+    }
+    private val textPaint = TextPaint().apply {
+        color = Color.BLACK
+        isAntiAlias = true
+        typeface = Typeface.DEFAULT_BOLD
+    }
+
+    fun updateBlocks(newBlocks: List<TranslatedBlock>) {
+        blocks = newBlocks
+        invalidate()
+    }
+
+    fun clear() {
+        blocks = emptyList()
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        for (block in blocks) {
+            val rectF = RectF(block.rect)
+            canvas.drawRoundRect(rectF, 12f, 12f, bgPaint)
+            canvas.drawRoundRect(rectF, 12f, 12f, borderPaint)
+
+            val width = maxOf(40, block.rect.width() - 16)
+            textPaint.textSize = (block.rect.height() / 3.5f).coerceIn(22f, 38f)
+
+            val staticLayout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                StaticLayout.Builder.obtain(
+                    block.translatedText, 0, block.translatedText.length, textPaint, width
+                ).setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+            } else {
+                @Suppress("DEPRECATION")
+                StaticLayout(
+                    block.translatedText, textPaint, width,
+                    Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false
+                )
+            }
+
+            canvas.save()
+            val dy = block.rect.top + (block.rect.height() - staticLayout.height) / 2f
+            canvas.translate(block.rect.left + 8f, maxOf(block.rect.top.toFloat(), dy))
+            staticLayout.draw(canvas)
+            canvas.restore()
+        }
+    }
+}
 
 class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
 
     private lateinit var windowManager: WindowManager
     private lateinit var floatingButton: Button
+    private lateinit var overlayView: TranslationOverlayView
     private lateinit var tts: TextToSpeech
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var translator: Translator? = null
+
     private var isTranslatorReady = false
+    private var isAutoMode = false
+    private var isProcessing = false
+    private var lastPageSignature = ""
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val SCAN_INTERVAL_MS = 2500L
+
+    private var sourceLangCode = TranslateLanguage.ENGLISH
+    private var targetLangCode = TranslateLanguage.TAMIL
+    private var ttsSpeed = 1.1f
+    private var ttsPitch = 1.0f
+    private var ttsVoiceName = ""
+
+    private val autoScanRunnable = object : Runnable {
+        override fun run() {
+            if (isAutoMode) {
+                if (!isProcessing) {
+                    captureAndTranslateOverlay()
+                }
+                mainHandler.postDelayed(this, SCAN_INTERVAL_MS)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        loadPreferences()
         startForegroundNotification()
         tts = TextToSpeech(this, this)
         setupTranslator()
-        setupFloatingBubble()
+        setupOverlayAndBubble()
+    }
+
+    private fun loadPreferences() {
+        val prefs = getSharedPreferences("MangaReaderPrefs", Context.MODE_PRIVATE)
+        sourceLangCode = prefs.getString("source_lang", TranslateLanguage.ENGLISH) ?: TranslateLanguage.ENGLISH
+        targetLangCode = prefs.getString("target_lang", TranslateLanguage.TAMIL) ?: TranslateLanguage.TAMIL
+        ttsSpeed = prefs.getFloat("tts_speed", 1.1f)
+        ttsPitch = prefs.getFloat("tts_pitch", 1.0f)
+        ttsVoiceName = prefs.getString("tts_voice_name", "") ?: ""
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
-
         val resultCode = intent?.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent?.getParcelableExtra("RESULT_DATA", Intent::class.java)
@@ -76,18 +173,18 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
             try {
                 val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 mediaProjection = mpManager.getMediaProjection(resultCode, resultData)
-
                 mediaProjection?.registerCallback(object : MediaProjection.Callback() {
                     override fun onStop() {
+                        stopAutoMode()
                         virtualDisplay?.release()
                         imageReader?.close()
+                        showToast("Screen capture stopped.")
                         stopSelf()
                     }
                 }, mainHandler)
-
                 setupVirtualDisplay()
             } catch (e: Exception) {
-                Toast.makeText(this, "Screen Capture பிழை: ${e.message}", Toast.LENGTH_LONG).show()
+                showToast("Capture Error: ${e.message}")
             }
         }
         return START_NOT_STICKY
@@ -97,16 +194,13 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
         val channelId = "manga_reader_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                channelId,
-                "Tamil Manga Reader Service",
-                NotificationManager.IMPORTANCE_LOW
+                channelId, "Tamil Manga Reader Service", NotificationManager.IMPORTANCE_LOW
             )
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Tamil Manga Reader இயங்குகிறது")
-            .setContentText("படிக்க மிதக்கும் பட்டனைத் தட்டவும்")
+            .setContentTitle("Live Manga Translator Active")
+            .setContentText("Tap AUTO to translate & read while scrolling")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
 
@@ -119,8 +213,8 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
 
     private fun setupTranslator() {
         val options = TranslatorOptions.Builder()
-            .setSourceLanguage(TranslateLanguage.ENGLISH)
-            .setTargetLanguage(TranslateLanguage.TAMIL)
+            .setSourceLanguage(sourceLangCode)
+            .setTargetLanguage(targetLangCode)
             .build()
         translator = Translation.getClient(options)
 
@@ -128,22 +222,15 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
         translator?.downloadModelIfNeeded(conditions)
             ?.addOnSuccessListener {
                 isTranslatorReady = true
-                Toast.makeText(this, "தமிழ் மொழிபெயர்ப்பு ரெடி!", Toast.LENGTH_SHORT).show()
+                showToast("Ready ($sourceLangCode → $targetLangCode)")
             }
             ?.addOnFailureListener {
-                Toast.makeText(this, "மாடல் டவுன்லோட் ஆகவில்லை. இன்டர்நெட் செக் பண்ணவும்.", Toast.LENGTH_LONG).show()
+                showToast("Model download failed. Check internet!")
             }
     }
 
-    private fun setupFloatingBubble() {
+    private fun setupOverlayAndBubble() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        floatingButton = Button(this).apply {
-            text = "படி"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#E91E63"))
-            alpha = 0.9f
-        }
-
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -151,7 +238,26 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val params = WindowManager.LayoutParams(
+        overlayView = TranslationOverlayView(this)
+        val overlayParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            layoutType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        windowManager.addView(overlayView, overlayParams)
+
+        floatingButton = Button(this).apply {
+            text = "AUTO"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            background = createPillBackground("#E91E63")
+            setPadding(36, 16, 36, 16)
+            alpha = 0.92f
+        }
+
+        val bubbleParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
@@ -159,8 +265,8 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 50
-            y = 300
+            x = 40
+            y = 350
         }
 
         floatingButton.setOnTouchListener(object : View.OnTouchListener {
@@ -173,8 +279,8 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        initialX = params.x
-                        initialY = params.y
+                        initialX = bubbleParams.x
+                        initialY = bubbleParams.y
                         initialTouchX = event.rawX
                         initialTouchY = event.rawY
                         isClick = true
@@ -183,17 +289,15 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
                     MotionEvent.ACTION_MOVE -> {
                         val dx = (event.rawX - initialTouchX).toInt()
                         val dy = (event.rawY - initialTouchY).toInt()
-                        if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
-                            isClick = false
-                        }
-                        params.x = initialX + dx
-                        params.y = initialY + dy
-                        windowManager.updateViewLayout(floatingButton, params)
+                        if (Math.abs(dx) > 10 || Math.abs(dy) > 10) isClick = false
+                        bubbleParams.x = initialX + dx
+                        bubbleParams.y = initialY + dy
+                        windowManager.updateViewLayout(floatingButton, bubbleParams)
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
                         if (isClick) {
-                            captureAndReadScreen()
+                            if (isAutoMode) stopAutoMode() else startAutoMode()
                         }
                         return true
                     }
@@ -202,94 +306,174 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
             }
         })
 
-        windowManager.addView(floatingButton, params)
+        windowManager.addView(floatingButton, bubbleParams)
+    }
+
+    private fun createPillBackground(hexColor: String): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 50f
+            setColor(Color.parseColor(hexColor))
+            setStroke(3, Color.WHITE)
+        }
+    }
+
+    private fun startAutoMode() {
+        if (!isTranslatorReady) {
+            showToast("Translator still downloading...")
+            return
+        }
+        isAutoMode = true
+        lastPageSignature = ""
+        floatingButton.text = "STOP"
+        floatingButton.background = createPillBackground("#00C853")
+        showToast("Auto-Scroll Translate ON")
+        mainHandler.post(autoScanRunnable)
+    }
+
+    private fun stopAutoMode() {
+        isAutoMode = false
+        isProcessing = false
+        mainHandler.removeCallbacks(autoScanRunnable)
+        overlayView.clear()
+        if (::tts.isInitialized) tts.stop()
+        floatingButton.text = "AUTO"
+        floatingButton.background = createPillBackground("#E91E63")
+        showToast("Auto-Scroll Translate OFF")
     }
 
     private fun setupVirtualDisplay() {
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealMetrics(metrics)
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
-        val density = metrics.densityDpi
-
-        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "ScreenCapture",
-            width,
-            height,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface,
-            null,
-            mainHandler
-        )
+        try {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(metrics)
+            imageReader = ImageReader.newInstance(metrics.widthPixels, metrics.heightPixels, PixelFormat.RGBA_8888, 2)
+            virtualDisplay = mediaProjection?.createVirtualDisplay(
+                "ScreenCapture", metrics.widthPixels, metrics.heightPixels, metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imageReader?.surface, null, mainHandler
+            )
+        } catch (e: Exception) {
+            showToast("Display Error: ${e.message}")
+        }
     }
 
-    private fun captureAndReadScreen() {
-        val image = imageReader?.acquireLatestImage() ?: run {
-            Toast.makeText(this, "திரை பிடிக்க முடியவில்லை, மீண்டும் தட்டவும்", Toast.LENGTH_SHORT).show()
-            return
-        }
+    private fun getOcrRecognizer() = when (sourceLangCode) {
+        TranslateLanguage.KOREAN -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+        TranslateLanguage.JAPANESE -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+        else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
 
-        val planes = image.planes
-        val buffer = planes[0].buffer
-        val pixelStride = planes[0].pixelStride
-        val rowStride = planes[0].rowStride
-        val rowPadding = rowStride - pixelStride * image.width
+    private fun captureAndTranslateOverlay() {
+        try {
+            val image = imageReader?.acquireLatestImage() ?: return
+            isProcessing = true
 
-        val bitmap = Bitmap.createBitmap(
-            image.width + rowPadding / pixelStride,
-            image.height,
-            Bitmap.Config.ARGB_8888
-        )
-        bitmap.copyPixelsFromBuffer(buffer)
-        image.close()
+            val planes = image.planes
+            val buffer = planes[0].buffer
+            val pixelStride = planes[0].pixelStride
+            val rowStride = planes[0].rowStride
+            val rowPadding = rowStride - pixelStride * image.width
 
-        val croppedBitmap = Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height)
-        val inputImage = InputImage.fromBitmap(croppedBitmap, 0)
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val bitmap = Bitmap.createBitmap(
+                image.width + rowPadding / pixelStride, image.height, Bitmap.Config.ARGB_8888
+            )
+            bitmap.copyPixelsFromBuffer(buffer)
+            image.close()
 
-        Toast.makeText(this, "படிக்கிறது...", Toast.LENGTH_SHORT).show()
-        recognizer.process(inputImage)
-            .addOnSuccessListener { visionText ->
-                val englishText = visionText.text
-                if (englishText.isBlank()) {
-                    Toast.makeText(this, "எழுத்துக்கள் எதுவும் கிடைக்கவில்லை", Toast.LENGTH_SHORT).show()
-                } else {
-                    translateAndSpeak(englishText)
+            val croppedBitmap = Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height)
+            val inputImage = InputImage.fromBitmap(croppedBitmap, 0)
+
+            getOcrRecognizer().process(inputImage)
+                .addOnSuccessListener { visionText ->
+                    val blocks = visionText.textBlocks
+                    if (blocks.isEmpty()) {
+                        overlayView.clear()
+                        lastPageSignature = ""
+                        isProcessing = false
+                        return@addOnSuccessListener
+                    }
+
+                    val currentSignature = blocks.joinToString("|") { it.text.trim() }
+                    if (currentSignature == lastPageSignature) {
+                        isProcessing = false
+                        return@addOnSuccessListener
+                    }
+                    lastPageSignature = currentSignature
+
+                    val translatedBlocks = mutableListOf<TranslatedBlock>()
+                    val allSpeechText = StringBuilder()
+                    val remaining = AtomicInteger(blocks.size)
+
+                    for (block in blocks) {
+                        val rect = block.boundingBox
+                        val originalText = block.text.replace("\n", " ").trim()
+                        if (rect == null || originalText.isBlank()) {
+                            if (remaining.decrementAndGet() == 0) finishTranslation(translatedBlocks, allSpeechText.toString())
+                            continue
+                        }
+
+                        translator?.translate(originalText)
+                            ?.addOnSuccessListener { translated ->
+                                synchronized(translatedBlocks) {
+                                    translatedBlocks.add(TranslatedBlock(rect, translated))
+                                    allSpeechText.append(translated).append(". ")
+                                }
+                                if (remaining.decrementAndGet() == 0) finishTranslation(translatedBlocks, allSpeechText.toString())
+                            }
+                            ?.addOnFailureListener {
+                                if (remaining.decrementAndGet() == 0) finishTranslation(translatedBlocks, allSpeechText.toString())
+                            }
+                    }
                 }
-            }
-            .addOnFailureListener {
-                Toast.makeText(this, "OCR பிழை ஏற்பட்டது", Toast.LENGTH_SHORT).show()
-            }
+                .addOnFailureListener {
+                    isProcessing = false
+                }
+        } catch (e: Exception) {
+            isProcessing = false
+        }
     }
 
-    private fun translateAndSpeak(text: String) {
-        if (!isTranslatorReady) {
-            Toast.makeText(this, "மொழிபெயர்ப்பு மாடல் இன்னும் டவுன்லோட் ஆகவில்லை", Toast.LENGTH_SHORT).show()
-            return
+    private fun finishTranslation(blocks: List<TranslatedBlock>, speechText: String) {
+        mainHandler.post {
+            if (isAutoMode && blocks.isNotEmpty()) {
+                overlayView.updateBlocks(blocks)
+                tts.speak(speechText, TextToSpeech.QUEUE_FLUSH, null, "MANGA_TTS")
+            }
+            isProcessing = false
         }
-        translator?.translate(text)
-            ?.addOnSuccessListener { tamilText ->
-                tts.speak(tamilText, TextToSpeech.QUEUE_FLUSH, null, "MANGA_TTS")
-            }
-            ?.addOnFailureListener {
-                Toast.makeText(this, "மொழிபெயர்ப்பு தோல்வி", Toast.LENGTH_SHORT).show()
-            }
+    }
+
+    private fun showToast(message: String) {
+        mainHandler.post { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            val result = tts.setLanguage(Locale("ta", "IN"))
-            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                Toast.makeText(this, "போன் செட்டிங்ஸில் Tamil TTS Voice டவுன்லோட் செய்யவும்", Toast.LENGTH_LONG).show()
+            tts.setSpeechRate(ttsSpeed)
+            tts.setPitch(ttsPitch)
+
+            val savedVoice = if (ttsVoiceName.isNotEmpty()) {
+                tts.voices?.find { it.name == ttsVoiceName }
+            } else null
+
+            if (savedVoice != null) {
+                tts.voice = savedVoice
+            } else {
+                val locale = when (targetLangCode) {
+                    TranslateLanguage.KOREAN -> Locale.KOREAN
+                    TranslateLanguage.JAPANESE -> Locale.JAPANESE
+                    TranslateLanguage.ENGLISH -> Locale.US
+                    else -> Locale("ta", "IN")
+                }
+                tts.setLanguage(locale)
             }
         }
     }
 
     override fun onDestroy() {
+        stopAutoMode()
         super.onDestroy()
+        if (::overlayView.isInitialized) windowManager.removeView(overlayView)
         if (::floatingButton.isInitialized) windowManager.removeView(floatingButton)
         if (::tts.isInitialized) {
             tts.stop()
