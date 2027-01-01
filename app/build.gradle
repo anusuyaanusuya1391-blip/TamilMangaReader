@@ -34,9 +34,11 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'com.google.android.material:material:1.11.0'
 
-    // Google ML Kit Offline OCR (Text Recognition)
+    // OCR: English, Korean, Japanese
     implementation 'com.google.mlkit:text-recognition:16.0.0'
+    implementation 'com.google.mlkit:text-recognition-korean:16.0.0'
+    implementation 'com.google.mlkit:text-recognition-japanese:16.0.0'
 
-    // Google ML Kit Offline Translation (English -> Tamil)
+    // Multi-Language Translation (English, Tamil, Korean, Japanese, etc.)
     implementation 'com.google.mlkit:translate:17.0.2'
 }
