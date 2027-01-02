@@ -14,12 +14,10 @@ import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import android.view.Gravity
-import android.view.View
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.google.mlkit.nl.translate.TranslateLanguage
-import java.util.Locale
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
@@ -35,11 +33,67 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var speedLabel: TextView
     private lateinit var pitchLabel: TextView
 
+    // All ML Kit Supported Languages (50+ Global Languages)
     private val languages = listOf(
         "English" to TranslateLanguage.ENGLISH,
         "Tamil (தமிழ்)" to TranslateLanguage.TAMIL,
+        "Japanese (日本語)" to TranslateLanguage.JAPANESE,
         "Korean (한국어)" to TranslateLanguage.KOREAN,
-        "Japanese (日本語)" to TranslateLanguage.JAPANESE
+        "Chinese (中文)" to TranslateLanguage.CHINESE,
+        "Hindi (हिन्दी)" to TranslateLanguage.HINDI,
+        "Telugu (తెలుగు)" to TranslateLanguage.TELUGU,
+        "Kannada (ಕನ್ನಡ)" to TranslateLanguage.KANNADA,
+        "Bengali (বাংলা)" to TranslateLanguage.BENGALI,
+        "Marathi (मराठी)" to TranslateLanguage.MARATHI,
+        "Gujarati (ગુજરાતી)" to TranslateLanguage.GUJARATI,
+        "Urdu (اردو)" to TranslateLanguage.URDU,
+        "Arabic (العربية)" to TranslateLanguage.ARABIC,
+        "French (Français)" to TranslateLanguage.FRENCH,
+        "German (Deutsch)" to TranslateLanguage.GERMAN,
+        "Spanish (Español)" to TranslateLanguage.SPANISH,
+        "Portuguese (Português)" to TranslateLanguage.PORTUGUESE,
+        "Russian (Русский)" to TranslateLanguage.RUSSIAN,
+        "Italian (Italiano)" to TranslateLanguage.ITALIAN,
+        "Indonesian (Bahasa)" to TranslateLanguage.INDONESIAN,
+        "Malay (Bahasa Melayu)" to TranslateLanguage.MALAY,
+        "Thai (ไทย)" to TranslateLanguage.THAI,
+        "Vietnamese (Tiếng Việt)" to TranslateLanguage.VIETNAMESE,
+        "Turkish (Türkçe)" to TranslateLanguage.TURKISH,
+        "Dutch (Nederlands)" to TranslateLanguage.DUTCH,
+        "Polish (Polski)" to TranslateLanguage.POLISH,
+        "Ukrainian (Українська)" to TranslateLanguage.UKRAINIAN,
+        "Greek (Ελληνικά)" to TranslateLanguage.GREEK,
+        "Hebrew (עברית)" to TranslateLanguage.HEBREW,
+        "Persian (فارسی)" to TranslateLanguage.PERSIAN,
+        "Swedish (Svenska)" to TranslateLanguage.SWEDISH,
+        "Norwegian (Norsk)" to TranslateLanguage.NORWEGIAN,
+        "Danish (Dansk)" to TranslateLanguage.DANISH,
+        "Finnish (Suomi)" to TranslateLanguage.FINNISH,
+        "Czech (Čeština)" to TranslateLanguage.CZECH,
+        "Romanian (Română)" to TranslateLanguage.ROMANIAN,
+        "Hungarian (Magyar)" to TranslateLanguage.HUNGARIAN,
+        "Slovak (Slovenčina)" to TranslateLanguage.SLOVAK,
+        "Bulgarian (Български)" to TranslateLanguage.BULGARIAN,
+        "Croatian (Hrvatski)" to TranslateLanguage.CROATIAN,
+        "Tagalog (Filipino)" to TranslateLanguage.TAGALOG,
+        "Swahili" to TranslateLanguage.SWAHILI,
+        "Afrikaans" to TranslateLanguage.AFRIKAANS,
+        "Albanian" to TranslateLanguage.ALBANIAN,
+        "Belarusian" to TranslateLanguage.BELARUSIAN,
+        "Catalan" to TranslateLanguage.CATALAN,
+        "Esperanto" to TranslateLanguage.ESPERANTO,
+        "Estonian" to TranslateLanguage.ESTONIAN,
+        "Galician" to TranslateLanguage.GALICIAN,
+        "Georgian" to TranslateLanguage.GEORGIAN,
+        "Haitian Creole" to TranslateLanguage.HAITIAN_CREOLE,
+        "Icelandic" to TranslateLanguage.ICELANDIC,
+        "Irish" to TranslateLanguage.IRISH,
+        "Latvian" to TranslateLanguage.LATVIAN,
+        "Lithuanian" to TranslateLanguage.LITHUANIAN,
+        "Macedonian" to TranslateLanguage.MACEDONIAN,
+        "Maltese" to TranslateLanguage.MALTESE,
+        "Slovenian" to TranslateLanguage.SLOVENIAN,
+        "Welsh" to TranslateLanguage.WELSH
     )
 
     private val screenCaptureLauncher = registerForActivityResult(
@@ -56,7 +110,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } else {
                 startService(serviceIntent)
             }
-            Toast.makeText(this, "Floating Translator Started!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Floating Menu Started!", Toast.LENGTH_SHORT).show()
             moveTaskToBack(true)
         } else {
             Toast.makeText(this, "Screen capture permission denied", Toast.LENGTH_SHORT).show()
@@ -86,7 +140,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setPadding(0, 0, 0, 8)
         }
         val subtitle = TextView(this).apply {
-            text = "Auto-Scroll OCR • Live Overlay • Multi-Voice TTS"
+            text = "50+ Languages • Radial Floating Menu • Auto-Scroll TTS"
             textSize = 13f
             setTextColor(Color.parseColor("#E91E63"))
             setPadding(0, 0, 0, 40)
@@ -161,13 +215,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         rootLayout.addView(voiceCard)
 
         // Start & Stop Buttons
-        val startBtn = createButton("SAVE & START FLOATING TRANSLATOR", "#E91E63").apply {
+        val startBtn = createButton("SAVE & START FLOATING MENU", "#E91E63").apply {
             setOnClickListener { checkPermissionsAndStart() }
         }
-        val stopBtn = createButton("STOP FLOATING TRANSLATOR", "#424242").apply {
+        val stopBtn = createButton("STOP FLOATING MENU", "#424242").apply {
             setOnClickListener {
                 stopService(Intent(this@MainActivity, FloatingBubbleService::class.java))
-                Toast.makeText(this@MainActivity, "Floating Translator Stopped", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Floating Menu Stopped", Toast.LENGTH_SHORT).show()
             }
         }
         rootLayout.addView(startBtn)
@@ -179,10 +233,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            val allVoices = tts?.voices?.filter {
-                it.locale.language == "ta" || it.locale.language == "en" ||
-                it.locale.language == "ko" || it.locale.language == "ja"
-            }?.sortedBy { it.locale.displayLanguage } ?: emptyList()
+            val allVoices = tts?.voices?.sortedWith(
+                compareBy({ it.locale.displayLanguage }, { it.name })
+            ) ?: emptyList()
 
             availableVoices = allVoices
             val voiceNames = if (allVoices.isNotEmpty()) {
@@ -218,6 +271,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             TranslateLanguage.TAMIL -> "வணக்கம், தமிழ் மங்கா ரீடர் தயாராக உள்ளது."
             TranslateLanguage.KOREAN -> "안녕하세요, 만화 번역기가 준비되었습니다."
             TranslateLanguage.JAPANESE -> "こんにちは、漫画翻訳リーダーの準備ができました。"
+            TranslateLanguage.HINDI -> "नमस्ते, मंगा रीडर तैयार है।"
             else -> "Hello, Manga Reader voice preview is ready."
         }
         tts?.speak(sampleText, TextToSpeech.QUEUE_FLUSH, null, "TEST_TTS")
