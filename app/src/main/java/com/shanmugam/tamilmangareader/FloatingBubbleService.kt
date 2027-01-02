@@ -30,7 +30,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.google.mlkit.common.model.DownloadConditions
@@ -51,13 +53,13 @@ data class TranslatedBlock(val rect: Rect, val translatedText: String)
 class TranslationOverlayView(context: Context) : View(context) {
     private var blocks: List<TranslatedBlock> = emptyList()
     private val bgPaint = Paint().apply {
-        color = Color.argb(235, 255, 255, 255)
+        color = Color.argb(240, 255, 255, 255)
         style = Paint.Style.FILL
     }
     private val borderPaint = Paint().apply {
         color = Color.parseColor("#E91E63")
         style = Paint.Style.STROKE
-        strokeWidth = 2f
+        strokeWidth = 3f
     }
     private val textPaint = TextPaint().apply {
         color = Color.BLACK
@@ -67,12 +69,12 @@ class TranslationOverlayView(context: Context) : View(context) {
 
     fun updateBlocks(newBlocks: List<TranslatedBlock>) {
         blocks = newBlocks
-        invalidate()
+        postInvalidate()
     }
 
     fun clear() {
         blocks = emptyList()
-        invalidate()
+        postInvalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -111,7 +113,9 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
     private lateinit var windowManager: WindowManager
     private lateinit var overlayView: TranslationOverlayView
     private lateinit var bubbleContainer: LinearLayout
+    private lateinit var mainBubbleFrame: FrameLayout
     private lateinit var mainBubbleBtn: Button
+    private lateinit var loadingSpinner: ProgressBar
     private lateinit var menuLayout: LinearLayout
     private lateinit var autoBtn: Button
     private lateinit var playPauseBtn: Button
@@ -128,7 +132,6 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
     private var isProcessing = false
     private var lastPageSignature = ""
     private var lastSpokenText = ""
-    private var isSpeakingPaused = false
     private var availableVoices: List<Voice> = emptyList()
     private var currentVoiceIndex = 0
 
@@ -160,7 +163,7 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
         startForegroundNotification()
         tts = TextToSpeech(this, this)
         setupTranslator()
-        setupOverlayAndRadialMenu()
+        setupOverlayAndIconMenu()
     }
 
     private fun loadPreferences() {
@@ -213,7 +216,7 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Tamil Manga Translator Active")
-            .setContentText("Tap floating bubble to open controls")
+            .setContentText("Tap floating icon to translate")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
 
@@ -225,6 +228,7 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun setupTranslator() {
+        setLoading(true)
         val options = TranslatorOptions.Builder()
             .setSourceLanguage(sourceLangCode)
             .setTargetLanguage(targetLangCode)
@@ -235,14 +239,23 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
         translator?.downloadModelIfNeeded(conditions)
             ?.addOnSuccessListener {
                 isTranslatorReady = true
-                showToast("Translator Ready ($sourceLangCode → $targetLangCode)")
+                setLoading(false)
+                showToast("Ready ($sourceLangCode → $targetLangCode)")
             }
             ?.addOnFailureListener { e ->
-                showToast("Model download failed: ${e.message}")
+                setLoading(false)
+                showToast("Download failed: ${e.message}")
             }
     }
 
-    private fun setupOverlayAndRadialMenu() {
+    private fun setLoading(loading: Boolean) {
+        mainHandler.post {
+            loadingSpinner.visibility = if (loading) View.VISIBLE else View.GONE
+            mainBubbleBtn.text = if (loading) "" else if (isMenuExpanded) "✕" else "文A"
+        }
+    }
+
+    private fun setupOverlayAndIconMenu() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -251,7 +264,7 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // Full-screen transparent overlay (passes touches through to manga)
+        // Full-screen overlay (touches pass through to manga)
         overlayView = TranslationOverlayView(this)
         val overlayParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -262,40 +275,39 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
         )
         windowManager.addView(overlayView, overlayParams)
 
-        // Floating container
         bubbleContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
+            gravity = Gravity.CENTER_HORIZONTAL
         }
 
-        // Expandable 6-button menu
+        // Icon-Only 6 Buttons Menu (no text labels)
         menuLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
+            gravity = Gravity.CENTER_HORIZONTAL
             visibility = View.GONE
             setPadding(0, 0, 0, 12)
         }
 
-        val translateBtn = createActionPill("文A Translate", "#E91E63") {
+        val translateBtn = createIconCircle("文A", "#E91E63") {
             captureAndTranslateOverlay(isSingleShot = true)
             toggleMenu(false)
         }
-        autoBtn = createActionPill("⟳ Auto-Scroll: OFF", "#00C853") {
+        autoBtn = createIconCircle("⟳", "#757575") {
             if (isAutoMode) stopAutoMode() else startAutoMode()
         }
-        playPauseBtn = createActionPill("▶ Play / Pause", "#2196F3") {
+        playPauseBtn = createIconCircle("▶", "#2196F3") {
             togglePlayPause()
         }
-        val voiceBtn = createActionPill("🎙 Voice Switch", "#9C27B0") {
+        val voiceBtn = createIconCircle("🎙", "#9C27B0") {
             switchNextVoice()
         }
-        val clearBtn = createActionPill("🧹 Clear Overlay", "#F44336") {
+        val clearBtn = createIconCircle("🧹", "#F44336") {
             overlayView.clear()
             lastPageSignature = ""
             if (::tts.isInitialized) tts.stop()
-            showToast("Overlay cleared")
+            showToast("Cleared")
         }
-        val settingsBtn = createActionPill("⚙ Settings", "#FF9800") {
+        val settingsBtn = createIconCircle("⚙", "#FF9800") {
             val intent = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
@@ -310,21 +322,42 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
         menuLayout.addView(clearBtn)
         menuLayout.addView(settingsBtn)
 
-        // Main circular bubble button
+        // Main Bubble with integrated Loading Spinner
+        mainBubbleFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(126, 126)
+        }
+
         mainBubbleBtn = Button(this).apply {
             text = "文A"
-            textSize = 16f
+            textSize = 15f
+            isAllCaps = false
             setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, 0)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#E91E63"))
                 setStroke(4, Color.WHITE)
             }
-            layoutParams = LinearLayout.LayoutParams(130, 130)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
         }
 
+        loadingSpinner = ProgressBar(this).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+            indeterminateDrawable.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+            layoutParams = FrameLayout.LayoutParams(70, 70).apply {
+                gravity = Gravity.CENTER
+            }
+        }
+
+        mainBubbleFrame.addView(mainBubbleBtn)
+        mainBubbleFrame.addView(loadingSpinner)
+
         bubbleContainer.addView(menuLayout)
-        bubbleContainer.addView(mainBubbleBtn)
+        bubbleContainer.addView(mainBubbleFrame)
 
         val bubbleParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -381,38 +414,42 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
     private fun toggleMenu(expand: Boolean) {
         isMenuExpanded = expand
         menuLayout.visibility = if (expand) View.VISIBLE else View.GONE
-        mainBubbleBtn.text = if (expand) "✕" else "文A"
+        if (loadingSpinner.visibility != View.VISIBLE) {
+            mainBubbleBtn.text = if (expand) "✕" else "文A"
+        }
     }
 
-    private fun createActionPill(label: String, hexColor: String, onClick: () -> Unit): Button {
+    private fun createIconCircle(icon: String, hexColor: String, onClick: () -> Unit): Button {
         return Button(this).apply {
-            text = label
-            textSize = 12f
+            text = icon
+            textSize = 18f
             isAllCaps = false
             setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, 0)
             background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 40f
+                shape = GradientDrawable.OVAL
                 setColor(Color.parseColor(hexColor))
-                setStroke(2, Color.WHITE)
+                setStroke(3, Color.WHITE)
             }
-            setPadding(28, 12, 28, 12)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 10) }
+            layoutParams = LinearLayout.LayoutParams(108, 108).apply {
+                setMargins(0, 0, 0, 12)
+            }
             setOnClickListener { onClick() }
         }
     }
 
     private fun startAutoMode() {
         if (!isTranslatorReady) {
-            showToast("Translator still downloading...")
+            showToast("Still downloading language model...")
             return
         }
         isAutoMode = true
         lastPageSignature = ""
-        autoBtn.text = "⟳ Auto-Scroll: ON"
+        autoBtn.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#00C853"))
+            setStroke(3, Color.WHITE)
+        }
         showToast("Auto-Scroll ON")
         mainHandler.post(autoScanRunnable)
     }
@@ -420,8 +457,13 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
     private fun stopAutoMode() {
         isAutoMode = false
         isProcessing = false
+        setLoading(false)
         mainHandler.removeCallbacks(autoScanRunnable)
-        autoBtn.text = "⟳ Auto-Scroll: OFF"
+        autoBtn.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#757575"))
+            setStroke(3, Color.WHITE)
+        }
         overlayView.clear()
         if (::tts.isInitialized) tts.stop()
         showToast("Auto-Scroll OFF")
@@ -431,28 +473,26 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
         if (!::tts.isInitialized) return
         if (tts.isSpeaking) {
             tts.stop()
-            isSpeakingPaused = true
-            playPauseBtn.text = "▶ Resume"
+            playPauseBtn.text = "▶"
             showToast("Paused")
         } else if (lastSpokenText.isNotEmpty()) {
-            isSpeakingPaused = false
-            playPauseBtn.text = "⏸ Pause"
+            playPauseBtn.text = "⏸"
             tts.speak(lastSpokenText, TextToSpeech.QUEUE_FLUSH, null, "MANGA_TTS")
             showToast("Reading...")
         } else {
-            showToast("Tap Translate first")
+            showToast("Tap 文A to translate first")
         }
     }
 
     private fun switchNextVoice() {
         if (availableVoices.isEmpty()) {
-            showToast("No extra voices found on device")
+            showToast("No extra voices on device")
             return
         }
         currentVoiceIndex = (currentVoiceIndex + 1) % availableVoices.size
         val nextVoice = availableVoices[currentVoiceIndex]
         tts.voice = nextVoice
-        showToast("Voice: ${nextVoice.locale.displayLanguage} (${nextVoice.name})")
+        showToast("Voice: ${nextVoice.locale.displayLanguage}")
     }
 
     private fun setupVirtualDisplay() {
@@ -478,16 +518,17 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
 
     private fun captureAndTranslateOverlay(isSingleShot: Boolean) {
         if (!isTranslatorReady) {
-            showToast("Translator still downloading...")
+            showToast("Still downloading language model...")
             return
         }
         try {
             val image = imageReader?.acquireLatestImage()
             if (image == null) {
-                showToast("Image null - Scroll slightly or Share Entire Screen")
+                showToast("No image - Scroll slightly or Share Entire Screen")
                 return
             }
             isProcessing = true
+            setLoading(true)
 
             val planes = image.planes
             val buffer = planes[0].buffer
@@ -508,20 +549,21 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
                 .addOnSuccessListener { visionText ->
                     val blocks = visionText.textBlocks
                     if (blocks.isEmpty()) {
-                        showToast("OCR: 0 text blocks found")
+                        showToast("0 text blocks found")
                         overlayView.clear()
                         lastPageSignature = ""
                         isProcessing = false
+                        setLoading(false)
                         return@addOnSuccessListener
                     }
 
                     val currentSignature = blocks.joinToString("|") { it.text.trim() }
                     if (!isSingleShot && currentSignature == lastPageSignature) {
                         isProcessing = false
+                        setLoading(false)
                         return@addOnSuccessListener
                     }
                     lastPageSignature = currentSignature
-                    showToast("Found ${blocks.size} blocks, translating...")
 
                     val translatedBlocks = mutableListOf<TranslatedBlock>()
                     val allSpeechText = StringBuilder()
@@ -543,8 +585,7 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
                                 }
                                 if (remaining.decrementAndGet() == 0) finishTranslation(translatedBlocks, allSpeechText.toString(), isSingleShot)
                             }
-                            ?.addOnFailureListener { e ->
-                                showToast("Trans Err: ${e.message}")
+                            ?.addOnFailureListener {
                                 if (remaining.decrementAndGet() == 0) finishTranslation(translatedBlocks, allSpeechText.toString(), isSingleShot)
                             }
                     }
@@ -552,10 +593,12 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
                 .addOnFailureListener { e ->
                     showToast("OCR Err: ${e.message}")
                     isProcessing = false
+                    setLoading(false)
                 }
         } catch (e: Exception) {
             showToast("Cap Err: ${e.message}")
             isProcessing = false
+            setLoading(false)
         }
     }
 
@@ -564,11 +607,12 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
             if ((isAutoMode || isSingleShot) && blocks.isNotEmpty()) {
                 overlayView.updateBlocks(blocks)
                 lastSpokenText = speechText
-                isSpeakingPaused = false
-                playPauseBtn.text = "⏸ Pause"
+                playPauseBtn.text = "⏸"
                 tts.speak(speechText, TextToSpeech.QUEUE_FLUSH, null, "MANGA_TTS")
+                showToast("Translated ${blocks.size} blocks")
             }
             isProcessing = false
+            setLoading(false)
         }
     }
 
