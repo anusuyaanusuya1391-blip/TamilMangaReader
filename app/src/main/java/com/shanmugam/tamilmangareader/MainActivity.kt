@@ -397,13 +397,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         })
         root.addView(spacer(dp(10)))
-        root.addView(createSecondaryButton("STOP FLOATING BUBBLE").apply {
+             root.addView(createSecondaryButton("STOP FLOATING BUBBLE") {}.apply {
             layoutParams = LinearLayout.LayoutParams(-1, dp(46))
             setOnClickListener {
                 stopService(Intent(this@MainActivity, FloatingBubbleService::class.java))
                 tvSettingsStatus.text = "● STOPPED"
             }
         })
+             
 
         scroll.addView(root)
         return scroll
