@@ -5,13 +5,17 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.pdf.PdfRenderer
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
@@ -25,7 +29,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.util.Locale
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
@@ -33,8 +41,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var prefs: SharedPreferences
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
+    private var translator: Translator? = null
+    private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    // Theme Colors (Black & Neon Green T2S / PUBG Style)
+    // Theme Colors (Black & Neon Green T2S Style)
     private val bgDark = Color.parseColor("#0B0F12")
     private val cardBg = Color.parseColor("#141A1E")
     private val cardStroke = Color.parseColor("#243038")
@@ -43,7 +53,27 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val textPrimary = Color.parseColor("#F5F7FA")
     private val textSecondary = Color.parseColor("#90A4AE")
 
-    // Language & Voice state
+    // Screen Navigation (Reader = Home, Settings = Gear Icon)
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var readerView: View
+    private lateinit var settingsView: View
+
+    // PDF / Image Reader State
+    private var pdfRenderer: PdfRenderer? = null
+    private var pdfDescriptor: ParcelFileDescriptor? = null
+    private var imageUris: List<Uri> = emptyList()
+    private var currentPageIndex = 0
+    private var totalPages = 0
+    private var currentBitmap: Bitmap? = null
+    private var lastReaderText = ""
+
+    private lateinit var ivMangaPage: ImageView
+    private lateinit var tvSubtitle: TextView
+    private lateinit var tvPageCounter: TextView
+    private lateinit var tvReaderStatus: TextView
+    private lateinit var emptyStateLayout: LinearLayout
+
+    // Settings State
     private val allLanguages: List<Pair<String, String>> by lazy {
         TranslateLanguage.getAllLanguages().map { code ->
             val locale = Locale(code)
@@ -61,19 +91,32 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var speechPitch = 1.0f
     private var scrollSpeed = 65
     private var syncSensitivity = 80
-
     private var autoTranslate = true
     private var autoRead = true
     private var autoScroll = false
     private var syncScrollWithVoice = true
 
-    // UI references
-    private lateinit var tvStatus: TextView
+    private lateinit var tvSettingsStatus: TextView
     private lateinit var tvSourceLang: TextView
     private lateinit var tvTargetLang: TextView
     private lateinit var tvVoiceSelected: TextView
     private lateinit var tvVoiceWarning: TextView
     private lateinit var tvEngineSelected: TextView
+
+    // Launchers
+    private val filePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val first = uris[0]
+            val mime = contentResolver.getType(first) ?: ""
+            if (mime.contains("pdf")) {
+                openPdf(first)
+            } else {
+                openImages(uris)
+            }
+        }
+    }
 
     private val overlayPermLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -81,7 +124,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (Settings.canDrawOverlays(this)) {
             requestScreenCapture()
         } else {
-            Toast.makeText(this, "Overlay permission needed for Floating Bubble", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Overlay permission needed", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -99,8 +142,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } else {
                 startService(intent)
             }
-            tvStatus.text = "● RUNNING • FLOATING BUBBLE ACTIVE"
-            tvStatus.setTextColor(neonGreen)
+            tvSettingsStatus.text = "● RUNNING • FLOATING BUBBLE ACTIVE"
+            tvSettingsStatus.setTextColor(neonGreen)
             moveTaskToBack(true)
         } else {
             Toast.makeText(this, "Screen capture cancelled", Toast.LENGTH_SHORT).show()
@@ -111,80 +154,369 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("GMV_PREFS", Context.MODE_PRIVATE)
         loadPrefs()
-
         tts = TextToSpeech(this, this)
-        setContentView(buildMainUI())
+        setupTranslator()
+
+        rootFrame = FrameLayout(this).apply { setBackgroundColor(bgDark) }
+        readerView = buildReaderUI()
+        settingsView = buildSettingsUI().apply { visibility = View.GONE }
+
+        rootFrame.addView(readerView)
+        rootFrame.addView(settingsView)
+        setContentView(rootFrame)
     }
 
-    private fun loadPrefs() {
-        sourceLangCode = prefs.getString("source_lang", TranslateLanguage.ENGLISH) ?: TranslateLanguage.ENGLISH
-        targetLangCode = prefs.getString("target_lang", TranslateLanguage.TAMIL) ?: TranslateLanguage.TAMIL
-        selectedVoiceName = prefs.getString("voice_name", "") ?: ""
-        selectedEnginePkg = prefs.getString("tts_engine", "") ?: ""
-        speechRate = prefs.getFloat("speech_rate", 1.1f)
-        speechPitch = prefs.getFloat("speech_pitch", 1.0f)
-        scrollSpeed = prefs.getInt("scroll_speed", 65)
-        syncSensitivity = prefs.getInt("sync_sensitivity", 80)
-
-        autoTranslate = prefs.getBoolean("auto_translate", true)
-        autoRead = prefs.getBoolean("auto_read", true)
-        autoScroll = prefs.getBoolean("auto_scroll", false)
-        syncScrollWithVoice = prefs.getBoolean("sync_scroll", true)
+    private fun showSettings(show: Boolean) {
+        readerView.visibility = if (show) View.GONE else View.VISIBLE
+        settingsView.visibility = if (show) View.VISIBLE else View.GONE
     }
 
-    private fun savePrefs() {
-        prefs.edit().apply {
-            putString("source_lang", sourceLangCode)
-            putString("target_lang", targetLangCode)
-            putString("voice_name", selectedVoiceName)
-            putString("tts_engine", selectedEnginePkg)
-            putFloat("speech_rate", speechRate)
-            putFloat("speech_pitch", speechPitch)
-            putInt("scroll_speed", scrollSpeed)
-            putInt("sync_sensitivity", syncSensitivity)
-            putBoolean("auto_translate", autoTranslate)
-            putBoolean("auto_read", autoRead)
-            putBoolean("auto_scroll", autoScroll)
-            putBoolean("sync_scroll", syncScrollWithVoice)
-            apply()
+    // ==================== 1. T2S READER HOME UI ====================
+    private fun buildReaderUI(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bgDark)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
-    }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            isTtsReady = true
-            autoSelectVoiceForTarget(forceIfEmpty = true)
-            updateVoiceUI()
+        // Top Bar (Logo + Import + Settings Gear)
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(10))
+            setBackgroundColor(cardBg)
         }
-    }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(TextView(context).apply {
+                text = "Gemini MangaVoice"
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(textPrimary)
+            })
+            tvReaderStatus = TextView(context).apply {
+                text = "● OFFLINE READER READY"
+                textSize = 10f
+                setTextColor(neonGreen)
+            }
+            addView(tvReaderStatus)
+        }
 
-    private fun autoSelectVoiceForTarget(forceIfEmpty: Boolean) {
-        if (!isTtsReady) return
-        val voices = tts?.voices ?: return
-        if (!forceIfEmpty && selectedVoiceName.isNotEmpty()) {
-            val match = voices.find { it.name == selectedVoiceName }
-            if (match != null) {
-                tts?.voice = match
-                return
+        val btnImport = TextView(this).apply {
+            text = "+ PDF/IMG"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.BLACK)
+            background = roundBg(neonGreen, neonGreen, 8f)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setOnClickListener {
+                filePickerLauncher.launch(arrayOf("application/pdf", "image/*"))
             }
         }
-        val targetLocale = Locale(targetLangCode)
-        val matching = voices.filter {
-            it.locale.language.equals(targetLocale.language, ignoreCase = true)
-        }.sortedBy { it.isNetworkConnectionRequired }
 
-        val chosen = matching.firstOrNull()
-        if (chosen != null) {
-            selectedVoiceName = chosen.name
-            tts?.voice = chosen
-            savePrefs()
+        val btnSettings = TextView(this).apply {
+            text = "⚙"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(textPrimary)
+            background = roundBg(Color.parseColor("#1E272E"), cardStroke, 20f)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(8) }
+            setOnClickListener { showSettings(true) }
+        }
+
+        topBar.addView(titleCol)
+        topBar.addView(btnImport)
+        topBar.addView(btnSettings)
+        root.addView(topBar)
+
+        // Center Manga Page Viewer
+        val viewerFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            setBackgroundColor(Color.parseColor("#080B0E"))
+        }
+
+        ivMangaPage = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        emptyStateLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            addView(TextView(context).apply {
+                text = "📚"
+                textSize = 44f
+                gravity = Gravity.CENTER
+            })
+            addView(spacer(dp(10)))
+            addView(TextView(context).apply {
+                text = "Offline Manga & PDF Reader"
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(textPrimary)
+                gravity = Gravity.CENTER
+            })
+            addView(spacer(dp(6)))
+            addView(TextView(context).apply {
+                text = "Open a PDF or Manga images to auto-translate & read aloud in Tamil."
+                textSize = 12f
+                setTextColor(textSecondary)
+                gravity = Gravity.CENTER
+            })
+            addView(spacer(dp(18)))
+            addView(Button(context).apply {
+                text = "IMPORT PDF / MANGA IMAGES"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.BLACK)
+                background = roundBg(neonGreen, neonGreen, 10f)
+                setPadding(dp(20), dp(12), dp(20), dp(12))
+                setOnClickListener {
+                    filePickerLauncher.launch(arrayOf("application/pdf", "image/*"))
+                }
+            })
+            addView(spacer(dp(12)))
+            addView(createSecondaryButton("OR START FLOATING BUBBLE (CHROME)") {
+                showSettings(true)
+            })
+        }
+
+        viewerFrame.addView(ivMangaPage)
+        viewerFrame.addView(emptyStateLayout)
+        root.addView(viewerFrame)
+
+        // Bottom T2S Player & Subtitle Panel
+        val bottomPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg(cardBg, cardStroke, 0f)
+            setPadding(dp(14), dp(10), dp(14), dp(14))
+        }
+
+        tvSubtitle = TextView(this).apply {
+            text = "Tap 'SCAN & READ' after opening a page..."
+            textSize = 13f
+            setTextColor(textPrimary)
+            maxLines = 4
+            background = roundBg(Color.parseColor("#0D1216"), cardStroke, 8f)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        bottomPanel.addView(tvSubtitle)
+
+        bottomPanel.addView(spacer(dp(10)))
+
+        val controlsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        tvPageCounter = TextView(this).apply {
+            text = "0 / 0"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val btnPrev = createCircleCtrl("⏮") {
+            if (currentPageIndex > 0) {
+                currentPageIndex--
+                renderCurrentPage()
+            }
+        }
+        val btnScanRead = TextView(this).apply {
+            text = "文A  SCAN & READ"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.BLACK)
+            background = roundBg(neonGreen, neonGreen, 20f)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(8)
+                marginEnd = dp(8)
+            }
+            setOnClickListener { scanAndReadCurrentPage() }
+        }
+        val btnPlayPause = createCircleCtrl("▶") {
+            toggleReaderSpeak()
+        }
+        val btnNext = createCircleCtrl("⏭") {
+            if (currentPageIndex < totalPages - 1) {
+                currentPageIndex++
+                renderCurrentPage()
+            }
+        }
+
+        controlsRow.addView(tvPageCounter)
+        controlsRow.addView(btnPrev)
+        controlsRow.addView(btnScanRead)
+        controlsRow.addView(btnPlayPause)
+        controlsRow.addView(spacerW(dp(6)))
+        controlsRow.addView(btnNext)
+        bottomPanel.addView(controlsRow)
+
+        root.addView(bottomPanel)
+        return root
+    }
+
+    private fun createCircleCtrl(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(textPrimary)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#1E272E"))
+                setStroke(dp(1), cardStroke)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setOnClickListener { onClick() }
         }
     }
 
-    private fun buildMainUI(): View {
+    private fun openPdf(uri: Uri) {
+        try {
+            closePdf()
+            imageUris = emptyList()
+            pdfDescriptor = contentResolver.openFileDescriptor(uri, "r") ?: return
+            pdfRenderer = PdfRenderer(pdfDescriptor!!)
+            totalPages = pdfRenderer?.pageCount ?: 0
+            currentPageIndex = 0
+            emptyStateLayout.visibility = View.GONE
+            renderCurrentPage()
+        } catch (e: Exception) {
+            Toast.makeText(this, "PDF Error: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openImages(uris: List<Uri>) {
+        closePdf()
+        imageUris = uris
+        totalPages = uris.size
+        currentPageIndex = 0
+        emptyStateLayout.visibility = View.GONE
+        renderCurrentPage()
+    }
+
+    private fun renderCurrentPage() {
+        tts?.stop()
+        tvPageCounter.text = "Page ${currentPageIndex + 1} / $totalPages"
+        try {
+            if (pdfRenderer != null) {
+                val page = pdfRenderer!!.openPage(currentPageIndex)
+                val bmp = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                page.close()
+                currentBitmap = bmp
+                ivMangaPage.setImageBitmap(bmp)
+            } else if (imageUris.isNotEmpty()) {
+                contentResolver.openInputStream(imageUris[currentPageIndex])?.use { stream ->
+                    val bmp = BitmapFactory.decodeStream(stream)
+                    currentBitmap = bmp
+                    ivMangaPage.setImageBitmap(bmp)
+                }
+            }
+            tvReaderStatus.text = "● PAGE READY • TAP SCAN & READ"
+        } catch (e: Exception) {
+            Toast.makeText(this, "Render Error: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun scanAndReadCurrentPage() {
+        val bmp = currentBitmap ?: run {
+            Toast.makeText(this, "Import a PDF or Image first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        tvReaderStatus.text = "● SCANNING OCR..."
+        val input = InputImage.fromBitmap(bmp, 0)
+        textRecognizer.process(input)
+            .addOnSuccessListener { visionText ->
+                val raw = visionText.text.trim()
+                if (raw.isEmpty()) {
+                    tvReaderStatus.text = "● NO TEXT FOUND"
+                    tvSubtitle.text = "No text detected on this page."
+                    return@addOnSuccessListener
+                }
+                if (autoTranslate) {
+                    tvReaderStatus.text = "● TRANSLATING..."
+                    setupTranslator()
+                    translator?.downloadModelIfNeeded()
+                        ?.addOnSuccessListener {
+                            translator?.translate(raw)
+                                ?.addOnSuccessListener { translated ->
+                                    lastReaderText = translated
+                                    tvSubtitle.text = translated
+                                    tvReaderStatus.text = "● READING ALOUD..."
+                                    speakText(translated)
+                                }
+                                ?.addOnFailureListener {
+                                    tvReaderStatus.text = "● TRANSLATE FAILED"
+                                }
+                        }
+                        ?.addOnFailureListener {
+                            tvReaderStatus.text = "● DOWNLOAD MODEL IN SETTINGS"
+                            Toast.makeText(this, "Open Settings → Download Offline Model", Toast.LENGTH_LONG).show()
+                        }
+                } else {
+                    lastReaderText = raw
+                    tvSubtitle.text = raw
+                    speakText(raw)
+                }
+            }
+            .addOnFailureListener {
+                tvReaderStatus.text = "● OCR FAILED"
+            }
+    }
+
+    private fun speakText(text: String) {
+        if (!isTtsReady) return
+        tts?.setSpeechRate(speechRate)
+        tts?.setPitch(speechPitch)
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "GMV_READER")
+    }
+
+    private fun toggleReaderSpeak() {
+        if (tts?.isSpeaking == true) {
+            tts?.stop()
+            tvReaderStatus.text = "● PAUSED"
+        } else if (lastReaderText.isNotEmpty()) {
+            speakText(lastReaderText)
+            tvReaderStatus.text = "● READING ALOUD..."
+        } else {
+            scanAndReadCurrentPage()
+        }
+    }
+
+    private fun closePdf() {
+        try {
+            pdfRenderer?.close()
+            pdfDescriptor?.close()
+        } catch (_: Exception) {}
+        pdfRenderer = null
+        pdfDescriptor = null
+    }
+
+    // ==================== 2. SETTINGS SCREEN UI ====================
+    private fun buildSettingsUI(): View {
         val scrollView = ScrollView(this).apply {
             setBackgroundColor(bgDark)
             isFillViewport = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
 
         val root = LinearLayout(this).apply {
@@ -192,80 +524,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setPadding(dp(16), dp(20), dp(16), dp(28))
         }
 
-        // Top Header Bar
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(8))
-        }
-        val title = TextView(this).apply {
-            text = "Gemini MangaVoice"
-            textSize = 22f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(textPrimary)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val badge = TextView(this).apply {
-            text = "GMV"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(neonGreen)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            background = roundBg(cardBg, neonGreen, 6f)
-        }
-        header.addView(title)
-        header.addView(badge)
-        root.addView(header)
-
-        // Status Indicator
-        tvStatus = TextView(this).apply {
-            text = "● READY • 100% OFFLINE MODE"
-            textSize = 12f
-            setTextColor(neonGreen)
-            setPadding(0, 0, 0, dp(16))
-        }
-        root.addView(tvStatus)
-
-        // Section 1: Languages Card
-        val langCard = createCard("Translation Languages (50+ Searchable)")
-        val srcPair = createSelectorRow("From (Source)", getLangDisplay(sourceLangCode)) {
-            showSearchableLanguageDialog("Select Source Language") { code ->
-                sourceLangCode = code
-                tvSourceLang.text = getLangDisplay(code)
-                savePrefs()
-            }
-        }
-        langCard.addView(srcPair.first)
-        tvSourceLang = srcPair.second
-
-        langCard.addView(spacer(dp(10)))
-
-        val tgtPair = createSelectorRow("To (Target)", getLangDisplay(targetLangCode)) {
-            showSearchableLanguageDialog("Select Target Language") { code ->
-                targetLangCode = code
-                tvTargetLang.text = getLangDisplay(code)
-                autoSelectVoiceForTarget(forceIfEmpty = true)
-                updateVoiceUI()
-                savePrefs()
-            }
-        }
-        langCard.addView(tgtPair.first)
-        tvTargetLang = tgtPair.second
-
-        val downloadModelBtn = createSecondaryButton("DOWNLOAD OFFLINE TRANSLATION MODEL") {
-            downloadMlKitModel()
-        }
-        langCard.addView(spacer(dp(12)))
-        langCard.addView(downloadModelBtn)
-        root.addView(langCard)
-
-        root.addView(spacer(dp(14)))
-
-        // Section 2: Auto-Translate Card (PUBG Green Dot)
-        root.addView(
-            createToggleCard(
-                title = "Auto-Translate on Capture",
-                subtitle = "ML Kit Offline Engine (Zero Filter)",
+            gravity = Gravity.CENTER_    subtitle = "ML Kit Offline Engine (Zero Filter)",
                 initialOn = autoTranslate,
                 onToggle = { isOn ->
                     autoTranslate = isOn
