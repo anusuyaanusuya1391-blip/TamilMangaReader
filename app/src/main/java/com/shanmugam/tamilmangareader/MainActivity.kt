@@ -235,15 +235,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-
-        ivMangaPage = ImageView(this).apply {
+                ivMangaPage = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             adjustViewBounds = true
-            layoutParams = ViewGroup.LayoutParams(
+            layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
+            minimumHeight = dp(500)
         }
+
+
+        
         imageScroll.addView(ivMangaPage)
 
         emptyStateLayout = LinearLayout(this).apply {
