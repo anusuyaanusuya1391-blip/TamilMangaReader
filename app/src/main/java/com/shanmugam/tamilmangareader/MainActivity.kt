@@ -1,4 +1,5 @@
-package com.example.mangareader // Unga project package name idhuve illana, pazhaya line 1-ah inga mathikkonga
+package com.shanmugam.tamilmangareader
+
 
 import android.app.Activity
 import android.app.AlertDialog
