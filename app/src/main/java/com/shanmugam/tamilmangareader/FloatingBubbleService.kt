@@ -111,6 +111,12 @@ class FloatingBubbleService : Service(), TextToSpeech.OnInitListener {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             mediaProjection?.stop()
             mediaProjection = mpm.getMediaProjection(resultCode, data)
+                        mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopSelf()
+                }
+            }, mainHandler)
+
 
             imageReader?.close()
             imageReader = ImageReader.newInstance(
