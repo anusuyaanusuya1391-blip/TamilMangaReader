@@ -533,4 +533,341 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun showSearchableVoiceDialog() {
         val voices = tts?.voices?.sortedWith(
             compareBy<Voice> { it.locale.getDisplayLanguage(Locale.ENGLISH) }
-                .thenBy { it.isNetworkConnectionR
+                              .thenBy { it.isNetworkConnectionRequired }
+                .thenBy { it.name }
+        ) ?: emptyList()
+
+        if (voices.isEmpty()) {
+            Toast.makeText(this, "No TTS voices found on device", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val voiceItems = voices.map { v ->
+            val mode = if (v.isNetworkConnectionRequired) "Online 📶" else "Offline"
+            val lang = v.locale.getDisplayLanguage(Locale.ENGLISH)
+            v to "$lang • Voice (${v.name}) [$mode]"
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
+        val searchBox = EditText(this).apply {
+            hint = "Search voice (e.g. Tamil, Online, Japanese)..."
+            setSingleLine()
+        }
+        val listView = ListView(this)
+        val filtered = voiceItems.toMutableList()
+        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, filtered.map { it.second }.toMutableList())
+        listView.adapter = adapter
+
+        searchBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val q = s?.toString()?.trim()?.lowercase() ?: ""
+                filtered.clear()
+                filtered.addAll(voiceItems.filter { it.second.lowercase().contains(q) })
+                adapter.clear()
+                adapter.addAll(filtered.map { it.second })
+                adapter.notifyDataSetChanged()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        container.addView(searchBox)
+        container.addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(380)))
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Select Speech Voice (Online / Offline)")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .create()
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val chosen = filtered[position].first
+            selectedVoiceName = chosen.name
+            tts?.voice = chosen
+            savePrefs()
+            updateVoiceUI()
+            dialog.dismiss()
+        }
+        dialog.show()
+    }
+
+    private fun testSelectedVoice() {
+        if (!isTtsReady) {
+            Toast.makeText(this, "TTS initializing...", Toast.LENGTH_SHORT).show()
+            return
+        }
+        tts?.setSpeechRate(speechRate)
+        tts?.setPitch(speechPitch)
+        val sample = when (targetLangCode) {
+            "ta" -> "வணக்கம், ஜெமினி மங்காவாய்ஸ் தயாராக உள்ளது."
+            "hi" -> "नमस्ते, जेमिनी मंगावॉइस तैयार है।"
+            "ja" -> "こんにちは、ジェミニ・マンガボイスです。"
+            else -> "Hello, Gemini MangaVoice is ready to read."
+        }
+        tts?.speak(sample, TextToSpeech.QUEUE_FLUSH, null, "TEST_VOICE")
+    }
+
+    private fun downloadMlKitModel() {
+        tvStatus.text = "● DOWNLOADING MODEL ($sourceLangCode → $targetLangCode)..."
+        val options = TranslatorOptions.Builder()
+            .setSourceLanguage(sourceLangCode)
+            .setTargetLanguage(targetLangCode)
+            .build()
+        val translator = Translation.getClient(options)
+        translator.downloadModelIfNeeded()
+            .addOnSuccessListener {
+                tvStatus.text = "● MODEL READY • OFFLINE ($sourceLangCode → $targetLangCode)"
+                Toast.makeText(this, "Offline model downloaded!", Toast.LENGTH_SHORT).show()
+                translator.close()
+            }
+            .addOnFailureListener { e ->
+                tvStatus.text = "● MODEL DOWNLOAD FAILED"
+                Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+                translator.close()
+            }
+    }
+
+    private fun checkOverlayAndStart() {
+        if (!Settings.canDrawOverlays(this)) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            overlayPermLauncher.launch(intent)
+        } else {
+            requestScreenCapture()
+        }
+    }
+
+    private fun requestScreenCapture() {
+        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        captureLauncher.launch(mgr.createScreenCaptureIntent())
+    }
+
+    private fun createCard(title: String): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg(cardBg, cardStroke, 12f)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            addView(TextView(context).apply {
+                text = title
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(textPrimary)
+                setPadding(0, 0, 0, dp(10))
+            })
+        }
+    }
+
+    private fun createToggleCard(
+        title: String,
+        subtitle: String,
+        initialOn: Boolean,
+        onToggle: (Boolean) -> Unit
+    ): LinearLayout {
+        var state = initialOn
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg(cardBg, cardStroke, 12f)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(TextView(context).apply {
+                text = title
+                textSize = 15f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(textPrimary)
+            })
+            addView(TextView(context).apply {
+                text = subtitle
+                textSize = 11f
+                setTextColor(textSecondary)
+            })
+        }
+
+        val dotContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        val dot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(6) }
+        }
+        val label = TextView(this).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+        }
+
+        fun renderDot() {
+            dot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (state) neonGreen else dimGrey)
+                if (state) setStroke(dp(2), Color.parseColor("#8000E676"))
+            }
+            label.text = if (state) "ON" else "OFF"
+            label.setTextColor(if (state) neonGreen else textSecondary)
+        }
+        renderDot()
+
+        dotContainer.addView(dot)
+        dotContainer.addView(label)
+        dotContainer.setOnClickListener {
+            state = !state
+            renderDot()
+            onToggle(state)
+        }
+
+        topRow.addView(textCol)
+        topRow.addView(dotContainer)
+        card.addView(topRow)
+        return card
+    }
+
+    private fun createSensitivitySlider(
+        label: String,
+        min: Int,
+        max: Int,
+        value: Int,
+        format: (Int) -> String,
+        onChanged: (Int) -> Unit
+    ): View {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tvLabel = TextView(this).apply {
+            text = label
+            textSize = 12f
+            setTextColor(textSecondary)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val tvVal = TextView(this).apply {
+            text = format(value)
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(neonGreen)
+        }
+        header.addView(tvLabel)
+        header.addView(tvVal)
+        wrap.addView(header)
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        val seekBar = SeekBar(this).apply {
+            this.max = max - min
+            progress = (value - min).coerceIn(0, max - min)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            progressDrawable.setTint(neonGreen)
+            thumb.setTint(neonGreen)
+        }
+        val btnMinus = createStepButton("-") {
+            if (seekBar.progress > 0) seekBar.progress -= 1
+        }
+        val btnPlus = createStepButton("+") {
+            if (seekBar.progress < seekBar.max) seekBar.progress += 1
+        }
+
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                val actual = p + min
+                tvVal.text = format(actual)
+                onChanged(actual)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        row.addView(seekBar)
+        row.addView(spacerW(dp(6)))
+        row.addView(btnMinus)
+        row.addView(spacerW(dp(4)))
+        row.addView(btnPlus)
+        wrap.addView(row)
+        return wrap
+    }
+
+    private fun createStepButton(text: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(textPrimary)
+            background = roundBg(Color.parseColor("#1E272E"), cardStroke, 6f)
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun createSelectorRow(label: String, value: String, onClick: () -> Unit): Pair<LinearLayout, TextView> {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        wrap.addView(TextView(this).apply {
+            text = label
+            textSize = 11f
+            setTextColor(textSecondary)
+            setPadding(0, 0, 0, dp(4))
+        })
+        val tvVal = TextView(this).apply {
+            text = value
+            textSize = 14f
+            setTextColor(textPrimary)
+            background = roundBg(Color.parseColor("#1B2329"), cardStroke, 8f)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setOnClickListener { onClick() }
+        }
+        wrap.addView(tvVal)
+        return wrap to tvVal
+    }
+
+    private fun createSecondaryButton(text: String, onClick: () -> Unit = {}): Button {
+        return Button(this).apply {
+            this.text = text
+            textSize = 12f
+            setTextColor(neonGreen)
+            background = roundBg(Color.parseColor("#1B2329"), neonGreen, 8f)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun roundBg(fill: Int, stroke: Int, radiusDp: Float): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = dp(radiusDp.toInt()).toFloat()
+            setStroke(dp(1), stroke)
+        }
+    }
+
+    private fun getLangDisplay(code: String): String {
+        return allLanguages.find { it.first == code }?.second ?: code
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun spacer(h: Int): View = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, h) }
+    private fun spacerW(w: Int): View = View(this).apply { layoutParams = LinearLayout.LayoutParams(w, 1) }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+}
+  
