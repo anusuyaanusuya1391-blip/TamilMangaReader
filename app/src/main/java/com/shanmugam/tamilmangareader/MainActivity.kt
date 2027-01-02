@@ -1,6 +1,5 @@
 package com.shanmugam.tamilmangareader
 
-
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
@@ -172,7 +171,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val targetLocale = Locale(targetLangCode)
         val matching = voices.filter {
             it.locale.language.equals(targetLocale.language, ignoreCase = true)
-        }.sortedBy { it.isNetworkConnectionRequired } // Prefer offline first
+        }.sortedBy { it.isNetworkConnectionRequired }
 
         val chosen = matching.firstOrNull()
         if (chosen != null) {
@@ -229,17 +228,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         // Section 1: Languages Card
         val langCard = createCard("Translation Languages (50+ Searchable)")
-        tvSourceLang = createSelectorRow("From (Source)", getLangDisplay(sourceLangCode)) {
+        val srcPair = createSelectorRow("From (Source)", getLangDisplay(sourceLangCode)) {
             showSearchableLanguageDialog("Select Source Language") { code ->
                 sourceLangCode = code
                 tvSourceLang.text = getLangDisplay(code)
                 savePrefs()
             }
-        }.also { langCard.addView(it.first) }.second
+        }
+        langCard.addView(srcPair.first)
+        tvSourceLang = srcPair.second
 
         langCard.addView(spacer(dp(10)))
 
-        tvTargetLang = createSelectorRow("To (Target)", getLangDisplay(targetLangCode)) {
+        val tgtPair = createSelectorRow("To (Target)", getLangDisplay(targetLangCode)) {
             showSearchableLanguageDialog("Select Target Language") { code ->
                 targetLangCode = code
                 tvTargetLang.text = getLangDisplay(code)
@@ -247,7 +248,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 updateVoiceUI()
                 savePrefs()
             }
-        }.also { langCard.addView(it.first) }.second
+        }
+        langCard.addView(tgtPair.first)
+        tvTargetLang = tgtPair.second
 
         val downloadModelBtn = createSecondaryButton("DOWNLOAD OFFLINE TRANSLATION MODEL") {
             downloadMlKitModel()
@@ -259,12 +262,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         root.addView(spacer(dp(14)))
 
         // Section 2: Auto-Translate Card (PUBG Green Dot)
-        root.addView(createToggleCard(
-            title = "Auto-Translate on Capture",
-            subtitle = "ML Kit Offline Engine (Zero Filter)",
-            initialOn = autoTranslate,
-            onToggle = { isOn -> autoTranslate = isOn; savePrefs() }
-        ))
+        root.addView(
+            createToggleCard(
+                title = "Auto-Translate on Capture",
+                subtitle = "ML Kit Offline Engine (Zero Filter)",
+                initialOn = autoTranslate,
+                onToggle = { isOn ->
+                    autoTranslate = isOn
+                    savePrefs()
+                }
+            )
+        )
 
         root.addView(spacer(dp(12)))
 
@@ -273,20 +281,39 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             title = "Auto-Read Aloud (TTS)",
             subtitle = "T2S Voice Engine • Rate & Pitch Sensitivity",
             initialOn = autoRead,
-            onToggle = { isOn -> autoRead = isOn; savePrefs() }
+            onToggle = { isOn ->
+                autoRead = isOn
+                savePrefs()
+            }
         )
-        ttsCard.addView(createSensitivitySlider(
-            label = "Speech Rate",
-            min = 5, max = 25, value = (speechRate * 10).toInt(),
-            format = { v -> String.format(Locale.US, "%.1fx", v / 10f) },
-            onChanged = { v -> speechRate = v / 10f; tts?.setSpeechRate(speechRate); savePrefs() }
-        ))
-        ttsCard.addView(createSensitivitySlider(
-            label = "Speech Pitch",
-            min = 5, max = 20, value = (speechPitch * 10).toInt(),
-            format = { v -> String.format(Locale.US, "%.1fx", v / 10f) },
-            onChanged = { v -> speechPitch = v / 10f; tts?.setPitch(speechPitch); savePrefs() }
-        ))
+        ttsCard.addView(
+            createSensitivitySlider(
+                label = "Speech Rate",
+                min = 5,
+                max = 25,
+                value = (speechRate * 10).toInt(),
+                format = { v -> String.format(Locale.US, "%.1fx", v / 10f) },
+                onChanged = { v ->
+                    speechRate = v / 10f
+                    tts?.setSpeechRate(speechRate)
+                    savePrefs()
+                }
+            )
+        )
+        ttsCard.addView(
+            createSensitivitySlider(
+                label = "Speech Pitch",
+                min = 5,
+                max = 20,
+                value = (speechPitch * 10).toInt(),
+                format = { v -> String.format(Locale.US, "%.1fx", v / 10f) },
+                onChanged = { v ->
+                    speechPitch = v / 10f
+                    tts?.setPitch(speechPitch)
+                    savePrefs()
+                }
+            )
+        )
         root.addView(ttsCard)
 
         root.addView(spacer(dp(12)))
@@ -296,14 +323,24 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             title = "Auto-Scroll",
             subtitle = "Off = Manual 1-Tap Scan per page",
             initialOn = autoScroll,
-            onToggle = { isOn -> autoScroll = isOn; savePrefs() }
+            onToggle = { isOn ->
+                autoScroll = isOn
+                savePrefs()
+            }
         )
-        scrollCard.addView(createSensitivitySlider(
-            label = "Scroll Speed",
-            min = 10, max = 100, value = scrollSpeed,
-            format = { v -> "$v%" },
-            onChanged = { v -> scrollSpeed = v; savePrefs() }
-        ))
+        scrollCard.addView(
+            createSensitivitySlider(
+                label = "Scroll Speed",
+                min = 10,
+                max = 100,
+                value = scrollSpeed,
+                format = { v -> "$v%" },
+                onChanged = { v ->
+                    scrollSpeed = v
+                    savePrefs()
+                }
+            )
+        )
         root.addView(scrollCard)
 
         root.addView(spacer(dp(12)))
@@ -313,29 +350,43 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             title = "Sync Scroll with Voice Rate",
             subtitle = "Pace scales dynamically with TTS speech rate",
             initialOn = syncScrollWithVoice,
-            onToggle = { isOn -> syncScrollWithVoice = isOn; savePrefs() }
+            onToggle = { isOn ->
+                syncScrollWithVoice = isOn
+                savePrefs()
+            }
         )
-        syncCard.addView(createSensitivitySlider(
-            label = "Sync Sensitivity",
-            min = 10, max = 100, value = syncSensitivity,
-            format = { v -> "$v%" },
-            onChanged = { v -> syncSensitivity = v; savePrefs() }
-        ))
+        syncCard.addView(
+            createSensitivitySlider(
+                label = "Sync Sensitivity",
+                min = 10,
+                max = 100,
+                value = syncSensitivity,
+                format = { v -> "$v%" },
+                onChanged = { v ->
+                    syncSensitivity = v
+                    savePrefs()
+                }
+            )
+        )
         root.addView(syncCard)
 
         root.addView(spacer(dp(14)))
 
         // Section 6: Speech Engine & Online/Offline Voice Picker Card
         val voiceCard = createCard("Speech Engine & Voice Data")
-        tvEngineSelected = createSelectorRow("Speech Engine", "Google / System Default") {
+        val enginePair = createSelectorRow("Speech Engine", "Google / System Default") {
             showEnginePickerDialog()
-        }.also { voiceCard.addView(it.first) }.second
+        }
+        voiceCard.addView(enginePair.first)
+        tvEngineSelected = enginePair.second
 
         voiceCard.addView(spacer(dp(10)))
 
-        tvVoiceSelected = createSelectorRow("Speech Voice (Online / Offline)", "Loading voices...") {
+        val voicePair = createSelectorRow("Speech Voice (Online / Offline)", "Loading voices...") {
             showSearchableVoiceDialog()
-        }.also { voiceCard.addView(it.first) }.second
+        }
+        voiceCard.addView(voicePair.first)
+        tvVoiceSelected = voicePair.second
 
         tvVoiceWarning = TextView(this).apply {
             text = "* Online voice uses network data and may have higher latency."
@@ -482,27 +533,4 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun showSearchableVoiceDialog() {
         val voices = tts?.voices?.sortedWith(
             compareBy<Voice> { it.locale.getDisplayLanguage(Locale.ENGLISH) }
-                .thenBy { it.isNetworkConnectionRequired }
-                .thenBy { it.name }
-        ) ?: emptyList()
-
-        if (voices.isEmpty()) {
-            Toast.makeText(this, "No TTS voices found on device", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val voiceItems = voices.mapIndexed { idx, v ->
-            val mode = if (v.isNetworkConnectionRequired) "Online 📶" else "Offline"
-            val lang = v.locale.getDisplayLanguage(Locale.ENGLISH)
-            v to "$lang • Voice (${v.name}) [$mode]"
-        }
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(8))
-        }
-        val searchBox = EditText(this).apply {
-            hint = "Search voice (e.g. Tamil, Online, Japanese)..."
-            setSingleLine()
-        }
-        val listView 
+                .thenBy { it.isNetworkConnectionR
